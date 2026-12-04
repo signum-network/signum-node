@@ -197,7 +197,7 @@ main() {
   cat <<EOF
 
 Done. Add to conf/node.properties:
-DB.Url=jdbc:mariadb://localhost:3306/$DATABASE
+DB.Url=jdbc:mariadb://localhost:3306/${DATABASE}?sslMode=disable
 DB.Username=$DB_USER
 DB.Password=<the password you chose>
 EOF

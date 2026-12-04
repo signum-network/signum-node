@@ -78,11 +78,17 @@ Create a file named `node.properties` in the `./conf` directory. And add the fol
 
 In node.properties file:
 ```properties
-DB.Url=jdbc:mariadb://localhost:3306/signum
+DB.Url=jdbc:mariadb://localhost:3306/signum?sslMode=disable
 DB.Username=signumnode
 # The chosen password
 DB.Password=s1gn00m_n0d3
 ```
+
+> Since 3.10.0 the MariaDB driver connects with TLS and verifies the server certificate by default.
+> Without `sslMode=disable` the node fails to start with
+> `Trying to connect with ssl, but ssl not enabled in the server`.
+> For a database on another host, enable TLS on the server and drop the parameter instead
+> (or use `sslMode=trust` for a self-signed certificate).
 
 ## For Test Net
 
@@ -108,7 +114,7 @@ In node.properties file:
 ```properties
 # Tell Signum Node to use Testnet
 node.network = signum.net.TestnetNetwork
-DB.Url=jdbc:mariadb://localhost:3306/signum_testnet
+DB.Url=jdbc:mariadb://localhost:3306/signum_testnet?sslMode=disable
 DB.Username=signumnode
 DB.Password=s1gn00m_n0d3
 ```

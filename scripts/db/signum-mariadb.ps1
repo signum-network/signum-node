@@ -148,7 +148,7 @@ function Main {
     if (-not $DryRun) { Invoke-MariaDb $client $sql @('--table') }
     Write-Host ''
     Write-Host 'Done. Add to conf\node.properties:'
-    Write-Host "DB.Url=jdbc:mariadb://localhost:3306/$Database"
+    Write-Host "DB.Url=jdbc:mariadb://localhost:3306/$($Database)?sslMode=disable"
     Write-Host "DB.Username=$User"
     Write-Host 'DB.Password=<the password you chose>'
 }

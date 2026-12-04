@@ -14,6 +14,7 @@ import brs.crypto.Crypto;
 import brs.fluxcapacitor.FluxValues;
 import brs.util.Convert;
 
+import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
@@ -31,6 +32,18 @@ public class AtMachineState {
     private long apCodeHashId;
     private final LinkedHashMap<ByteBuffer, AtTransaction> transactions;
     private final ArrayList<AT.AtMapEntry> mapUpdates;
+    private final HashMap<Long, Mint> mints = new HashMap<>();
+
+    /** The circulating supply the mints of a run were checked against, and their exact sum. */
+    private record Mint(BigInteger supplyBefore, BigInteger minted) {
+        Mint add(long quantity) {
+            return new Mint(supplyBefore, minted.add(BigInteger.valueOf(quantity)));
+        }
+
+        boolean exceeds(BigInteger maxSupply) {
+            return supplyBefore.add(minted).compareTo(maxSupply) > 0;
+        }
+    }
     private short version;
     private long gBalance;
     private HashMap<Long, Long> gBalanceAsset = new HashMap<>();
@@ -306,6 +319,21 @@ public class AtMachineState {
     protected void clearLists() {
       transactions.clear();
       mapUpdates.clear();
+      mints.clear();
+    }
+
+    /**
+     * Records a mint of this run. Each mint is checked against the supply stored before the run, so
+     * several mints can together exceed the maximum supply.
+     */
+    void addMint(long assetId, long circulatingSupply, long quantity) {
+      mints.merge(assetId, new Mint(BigInteger.valueOf(circulatingSupply), BigInteger.valueOf(quantity)),
+          (mint, added) -> mint.add(quantity));
+    }
+
+    boolean mintsExceedMaxSupply() {
+      BigInteger maxSupply = BigInteger.valueOf(Constants.MAX_ASSET_QUANTITY_QNT);
+      return mints.values().stream().anyMatch(mint -> mint.exceeds(maxSupply));
     }
 
     public Collection<AtTransaction> getTransactions() {

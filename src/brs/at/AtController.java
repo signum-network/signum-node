@@ -250,6 +250,11 @@ public abstract class AtController {
                     at.setWaitForNumberOfBlocks(at.getSleepBetween());
                     listCode(at, true, true);
                     runSteps(at);
+                    if (at.mintsExceedMaxSupply()) {
+                        // leaving an AT out of a block is valid at any height
+                        debugLogger.debug("AT {} left out: its mints exceed the maximum asset supply", id);
+                        continue;
+                    }
                     indirectsCount = at.getIndirectsCount();
 
                     long fee = Convert.safeMultiply(at.getMachineState().steps,
@@ -374,6 +379,13 @@ public abstract class AtController {
         return new AtBlock(totalFee, totalAmount, new byte[1]);
     }
 
+    /** From {@link FluxValues#HARDENING} on, a run must not mint beyond the maximum asset supply. */
+    static void checkMints(AtMachineState at, int blockHeight) throws AtException {
+        if (Signum.getFluxCapacitor().getValue(FluxValues.HARDENING, blockHeight) && at.mintsExceedMaxSupply()) {
+            throw new AtException("AT mints exceed the maximum asset supply");
+        }
+    }
+
     public static AtBlock validateATs(byte[] blockATs, int blockHeight, long generatorId) throws AtException {
         if (blockATs == null) {
             return new AtBlock(0, 0, null);
@@ -421,6 +433,7 @@ public abstract class AtController {
                 listCode(at, true, true);
 
                 runSteps(at);
+                checkMints(at, blockHeight);
 
                 long fee = Convert.safeMultiply(at.getMachineState().steps,
                         AtConstants.getInstance().stepFee(at.getVersion()));

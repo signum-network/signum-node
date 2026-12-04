@@ -33,9 +33,11 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.MockedStatic;
+import org.slf4j.Logger;
 import com.google.gson.JsonObject;
 
 import java.io.ByteArrayOutputStream;
+import java.math.BigInteger;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -53,7 +55,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -76,6 +80,7 @@ class BlockchainProcessorImplTest {
     private static final int EPOCH_TIME = 1_000_000;
 
     private MockedStatic<Signum> signumMock;
+    private FluxCapacitor fluxCapacitor;
 
     private ThreadPool threadPool;
     private BlockService blockService;
@@ -107,7 +112,7 @@ class BlockchainProcessorImplTest {
         when(propertyService.getBoolean(Props.DB_TRIM_DERIVED_TABLES)).thenReturn(true);
         configureBackoff(60_000, 60_000, 5);
 
-        FluxCapacitor fluxCapacitor = QuickMocker.fluxCapacitorEnabledFunctionalities();
+        fluxCapacitor = QuickMocker.fluxCapacitorEnabledFunctionalities();
         doReturn(1000).when(fluxCapacitor).getValue(eq(FluxValues.MAX_PAYLOAD_LENGTH), anyInt());
         signumMock = mockStatic(Signum.class);
         signumMock.when(Signum::getFluxCapacitor).thenReturn(fluxCapacitor);
@@ -130,6 +135,7 @@ class BlockchainProcessorImplTest {
         when(transactionService.verifyPublicKey(any())).thenReturn(true);
         when(transactionService.applyUnconfirmed(any())).thenReturn(true);
         when(blockService.verifyBlockSignature(any())).thenReturn(true);
+        when(blockService.verifyGenerationSignature(any())).thenReturn(true);
 
         tip = block(10L, TIP_HEIGHT, 100);
         persistedTip = block(9L, TIP_HEIGHT - 1, 50);
@@ -168,6 +174,47 @@ class BlockchainProcessorImplTest {
         order.verify(blockchain).setLastBlock(persistedTip);
         order.verify(downloadCache).resetCache();
         verify(stores, never()).commitTransaction();
+    }
+
+    @Test
+    void testImportBlock_GivenPreVerifiedBlockBelowHardening_SkipsGenerationSignature() throws Exception {
+        Runnable importer = createImporter();
+        when(downloadCache.size()).thenReturn(1, 0);
+
+        assertDoesNotThrow(importer::run);
+
+        // below the activation height the existing chain stays valid
+        verify(blockService, never()).verifyGenerationSignature(block);
+        verify(stores).commitTransaction();
+    }
+
+    @Test
+    void testImportBlock_GivenPreVerifiedBlock_ChecksGenerationSignature() throws Exception {
+        Runnable importer = createImporter();
+        when(downloadCache.size()).thenReturn(1, 0);
+        QuickMocker.enableFrom(fluxCapacitor, FluxValues.HARDENING, block.getHeight());
+
+        assertDoesNotThrow(importer::run);
+
+        // pre-verification only computes the PoC time; the generation signature and the
+        // deadline are checked when the block is pushed
+        verify(blockService).verifyGenerationSignature(block);
+        verify(stores).commitTransaction();
+    }
+
+    @Test
+    void testImportBlock_GivenPreVerifiedBlockWithInvalidGenerationSignature_RejectsBlock() throws Exception {
+        Runnable importer = createImporter();
+        when(downloadCache.size()).thenReturn(1, 0);
+        when(blockService.verifyGenerationSignature(block)).thenReturn(false);
+        QuickMocker.enableFrom(fluxCapacitor, FluxValues.HARDENING, block.getHeight());
+
+        assertDoesNotThrow(importer::run);
+
+        verify(blockService).verifyGenerationSignature(block);
+        verify(blockService, never()).verifyBlockSignature(block);
+        verify(stores, never()).commitTransaction();
+        verify(blockchain, never()).setLastBlock(block);
     }
 
     @Test
@@ -236,6 +283,177 @@ class BlockchainProcessorImplTest {
     }
 
     @Test
+    void testImportBlock_GivenRepeatedlyRejectedTransaction_TriggersAutoPopOff() throws Exception {
+        Runnable importer = createImporter();
+        // the block passed the signature checks: a rejected transaction may come from this node's state
+        when(transactionService.applyUnconfirmed(secondTransaction)).thenReturn(false);
+        // the importer catches the failing pop off and goes on, so the cache is empty after it
+        when(downloadCache.size()).thenReturn(1, 1, 0);
+        when(blockchain.getBlockAtHeight(anyInt())).thenThrow(new IllegalStateException("pop off reached"));
+
+        // autoPopOff doesn't pop anything on the first failure at a height
+        importer.run();
+        verify(blockchain, never()).getBlockAtHeight(anyInt());
+
+        importer.run();
+
+        verify(blockchain).getBlockAtHeight(TIP_HEIGHT - 1);
+    }
+
+    @Test
+    void testImportBlock_GivenRepeatedlyInvalidBlockSignature_BlacklistsPeerWithoutPopOff() throws Exception {
+        Runnable importer = createImporter();
+        Peer peer = peerOf(block);
+        // e.g. a block announced with an existing generator's key but signed without its passphrase
+        when(blockService.verifyBlockSignature(block)).thenReturn(false);
+        when(downloadCache.size()).thenReturn(1, 1, 1, 0);
+
+        for (int i = 0; i < 3; i++) {
+            importer.run();
+        }
+
+        verify(downloadCache, times(3)).getNextBlock(anyLong());
+        verify(blockchain, never()).getBlockAtHeight(anyInt());
+        assertBlacklistedFor(peer, BlockchainProcessor.UnauthenticatedBlockException.class);
+    }
+
+    @Test
+    void testImportBlock_GivenRepeatedlyInvalidGenerationSignature_BlacklistsPeerWithoutPopOff() throws Exception {
+        Runnable importer = createImporter();
+        Peer peer = peerOf(block);
+        // a block that anyone can sign with a fresh key, but without a nonce that meets the deadline
+        when(blockService.verifyGenerationSignature(block)).thenReturn(false);
+        QuickMocker.enableFrom(fluxCapacitor, FluxValues.HARDENING, block.getHeight());
+        when(downloadCache.size()).thenReturn(1, 1, 1, 0);
+
+        for (int i = 0; i < 3; i++) {
+            importer.run();
+        }
+
+        verify(blockchain, never()).getBlockAtHeight(anyInt());
+        assertBlacklistedFor(peer, BlockchainProcessor.UnauthenticatedBlockException.class);
+    }
+
+    @Test
+    void testImportBlock_GivenTimestampNotAfterThePreviousBlock_BlacklistsPeerWithoutPopOff() {
+        Runnable importer = createImporter();
+        Peer peer = peerOf(block);
+        // invalid with every clock, so not out of order
+        int tipTimestamp = tip.getTimestamp();
+        when(block.getTimestamp()).thenReturn(tipTimestamp);
+        when(downloadCache.size()).thenReturn(1, 1, 1, 0);
+
+        for (int i = 0; i < 3; i++) {
+            importer.run();
+        }
+
+        verify(blockchain, never()).getBlockAtHeight(anyInt());
+        verify(stores, never()).commitTransaction();
+        assertBlacklistedFor(peer, BlockchainProcessor.UnauthenticatedBlockException.class);
+    }
+
+    @Test
+    void testImportBlock_GivenUnsignedBlockAheadOfTheClock_RejectsItForTheSignature() throws Exception {
+        Runnable importer = createImporter();
+        Peer peer = peerOf(block);
+        when(block.getTimestamp()).thenReturn(EPOCH_TIME + 16);
+        when(blockService.verifyBlockSignature(block)).thenReturn(false);
+        when(downloadCache.size()).thenReturn(1, 0);
+
+        importer.run();
+
+        // as an out-of-order block, the peer would not be blacklisted and could send it again and again
+        assertBlacklistedFor(peer, BlockchainProcessor.UnauthenticatedBlockException.class);
+    }
+
+    @Test
+    void testImportBlock_GivenSignedBlockAheadOfTheClock_RejectsItAsOutOfOrder() {
+        Runnable importer = createImporter();
+        Peer peer = peerOf(block);
+        when(block.getTimestamp()).thenReturn(EPOCH_TIME + 16);
+        when(downloadCache.size()).thenReturn(1, 0);
+
+        importer.run();
+
+        verify(stores, never()).commitTransaction();
+        assertBlacklistedFor(peer, BlockchainProcessor.BlockOutOfOrderException.class);
+    }
+
+    @Test
+    void testIsPopOffReason_GivenOutOfOrderBlock_ReturnsFalse() {
+        assertFalse(BlockchainProcessorImpl.isPopOffReason(
+                new BlockchainProcessor.BlockOutOfOrderException("ahead of the clock")));
+    }
+
+    @Test
+    void testIsPopOffReason_GivenUnauthenticatedBlock_ReturnsFalse() {
+        assertFalse(BlockchainProcessorImpl.isPopOffReason(
+                new BlockchainProcessor.UnauthenticatedBlockException("invalid block signature")));
+    }
+
+    @Test
+    void testIsPopOffReason_GivenRejectedTransaction_ReturnsTrue() {
+        assertTrue(BlockchainProcessorImpl.isPopOffReason(
+                new BlockchainProcessor.TransactionNotAcceptedException("not accepted", firstTransaction)));
+    }
+
+    @Test
+    void testIsPopOffReason_GivenOtherRejectionAfterTheSignatureChecks_ReturnsTrue() {
+        assertTrue(BlockchainProcessorImpl.isPopOffReason(
+                new BlockchainProcessor.BlockNotAcceptedException("remaining amount doesn't add up")));
+    }
+
+    @Test
+    void testAheadOfClockMessage_GivenBlockAheadOfTheClock_NamesBlockAndSecondsAhead() {
+        Block ahead = block(-2L, 0, EPOCH_TIME + 17);
+
+        String message = BlockchainProcessorImpl.aheadOfClockMessage(ahead, 42, EPOCH_TIME);
+
+        assertEquals("Block 18446744073709551614 at height 42 is 17 s ahead of this node's clock (at most 15 s): "
+                + "timestamp " + (EPOCH_TIME + 17) + ", current time " + EPOCH_TIME
+                + ". If this happens for every new block, check the system clock", message);
+    }
+
+    @Test
+    void testLogBlockNotAccepted_GivenOutOfOrderBlock_WarnsWithoutStackTrace() {
+        Logger log = mock(Logger.class);
+
+        BlockchainProcessorImpl.logBlockNotAccepted(log,
+                new BlockchainProcessor.BlockOutOfOrderException("17 s ahead of this node's clock"));
+
+        verify(log).warn("Block not accepted yet, trying again: {}", "17 s ahead of this node's clock");
+        verify(log, never()).error(anyString(), any(Throwable.class));
+    }
+
+    @Test
+    void testLogBlockNotAccepted_GivenRejectedBlock_LogsErrorWithStackTrace() {
+        Logger log = mock(Logger.class);
+        BlockchainProcessor.BlockNotAcceptedException rejection =
+                new BlockchainProcessor.UnauthenticatedBlockException("invalid block signature");
+
+        BlockchainProcessorImpl.logBlockNotAccepted(log, rejection);
+
+        verify(log).error("Block not accepted", rejection);
+        verify(log, never()).warn(anyString(), any(Object.class));
+    }
+
+    @Test
+    void testImportBlock_GivenBlockRepeatedlyAheadOfTheClock_DoesNotPopOff() {
+        Runnable importer = createImporter();
+        // more than the 15 s a block may be ahead, as for every new block when the clock runs behind
+        when(block.getTimestamp()).thenReturn(EPOCH_TIME + 16);
+        // one block per run; empty afterwards, so that a failing pop off cannot keep the importer going
+        when(downloadCache.size()).thenReturn(1, 1, 1, 0);
+
+        for (int i = 0; i < 3; i++) {
+            importer.run();
+        }
+
+        verify(downloadCache, times(3)).getNextBlock(anyLong());
+        verify(blockchain, never()).getBlockAtHeight(anyInt());
+    }
+
+    @Test
     void testImportBlock_GivenFailuresBelowThreshold_DoesNotPopOff() throws InterruptedException {
         configureBackoff(1, 1, 5);
         Runnable importer = createImporter();
@@ -294,6 +512,87 @@ class BlockchainProcessorImplTest {
         verify(stores, never()).rollbackTransaction();
         verify(downloadCache, never()).resetCache();
         verify(blockchain, never()).setLastBlock(tip);
+    }
+
+    @Test
+    void mustVerifyGenerationSignature_GivenBlockFromHardening_ReturnsTrue() {
+        QuickMocker.enableFrom(fluxCapacitor, FluxValues.HARDENING, 100);
+
+        assertTrue(BlockchainProcessorImpl.mustVerifyGenerationSignature(block, 100, false));
+    }
+
+    @Test
+    void mustVerifyGenerationSignature_GivenRestoredBlockFromHardening_ReturnsFalse() {
+        QuickMocker.enableFrom(fluxCapacitor, FluxValues.HARDENING, 100);
+
+        assertFalse(BlockchainProcessorImpl.mustVerifyGenerationSignature(block, 100, true));
+    }
+
+    @Test
+    void mustVerifyGenerationSignature_GivenPreVerifiedBlockBelowHardening_ReturnsFalse() {
+        QuickMocker.enableFrom(fluxCapacitor, FluxValues.HARDENING, 100);
+
+        assertFalse(BlockchainProcessorImpl.mustVerifyGenerationSignature(block, 99, false));
+    }
+
+    @Test
+    void mustVerifyGenerationSignature_GivenUnverifiedBlockBelowHardening_ReturnsTrueEvenWhenRestored() {
+        // Arrange: below the activation height a block whose pre-verification failed is checked, as before
+        QuickMocker.enableFrom(fluxCapacitor, FluxValues.HARDENING, 100);
+        when(block.isVerified()).thenReturn(false);
+
+        // Act + Assert
+        assertTrue(BlockchainProcessorImpl.mustVerifyGenerationSignature(block, 99, false));
+        assertTrue(BlockchainProcessorImpl.mustVerifyGenerationSignature(block, 99, true));
+    }
+
+    @Test
+    void generateBlock_GivenLastBlockChangedSinceTheNonce_GeneratesNothing() throws Exception {
+        // Arrange
+        doReturn(255).when(fluxCapacitor).getValue(FluxValues.MAX_NUMBER_TRANSACTIONS);
+        doReturn(1000).when(fluxCapacitor).getValue(FluxValues.MAX_PAYLOAD_LENGTH);
+        BlockchainProcessorImpl processor = createProcessor();
+
+        // Act: the nonce was submitted for another block than the tip
+        processor.generateBlock("secret", new byte[32], 7L, tip.getId() + 1, BigInteger.ZERO);
+
+        // Assert
+        verify(downloadCache).unlockCache();
+        verify(stores, never()).beginTransaction();
+        verify(blockService, never()).preVerify(any(), any());
+    }
+
+    @Test
+    void testGenerateBlock_GivenDeadlineNotPassedAtTheBlockTimestamp_GeneratesNothing() throws Exception {
+        // Arrange
+        doReturn(255).when(fluxCapacitor).getValue(FluxValues.MAX_NUMBER_TRANSACTIONS);
+        doReturn(1000).when(fluxCapacitor).getValue(FluxValues.MAX_PAYLOAD_LENGTH);
+        BlockchainProcessorImpl processor = createProcessor();
+        // e.g. the clock was set back after the generator checked the deadline
+        BigInteger deadline = BigInteger.valueOf(EPOCH_TIME - tip.getTimestamp());
+
+        // Act
+        processor.generateBlock("secret", new byte[32], 7L, tip.getId(), deadline);
+
+        // Assert
+        verify(downloadCache).unlockCache();
+        verify(stores, never()).beginTransaction();
+        verify(blockService, never()).preVerify(any(), any());
+    }
+
+    @Test
+    void testIsDeadlinePassed_GivenElapsedTimeEqualToDeadline_ReturnsFalse() {
+        assertFalse(BlockchainProcessorImpl.isDeadlinePassed(tip.getTimestamp() + 240, tip, BigInteger.valueOf(240)));
+    }
+
+    @Test
+    void testIsDeadlinePassed_GivenElapsedTimeAboveDeadline_ReturnsTrue() {
+        assertTrue(BlockchainProcessorImpl.isDeadlinePassed(tip.getTimestamp() + 241, tip, BigInteger.valueOf(240)));
+    }
+
+    @Test
+    void testIsDeadlinePassed_GivenTimestampBeforeThePreviousBlock_ReturnsFalse() {
+        assertFalse(BlockchainProcessorImpl.isDeadlinePassed(tip.getTimestamp() - 1, tip, BigInteger.ZERO));
     }
 
     @Test
@@ -469,12 +768,15 @@ class BlockchainProcessorImplTest {
     }
 
     private BlockchainProcessorImpl createProcessor() {
-        return new BlockchainProcessorImpl(threadPool, blockService, transactionProcessor, blockchain, propertyService,
-                mock(SubscriptionService.class), timeService(), mock(DerivedTableManager.class), blockDb,
-                transactionDb, mock(EconomicClustering.class), blockchainStore, stores, mock(EscrowService.class),
-                transactionService, downloadCache, mock(Generator.class), mock(StatisticsManagerImpl.class),
-                mock(DBCacheManagerImpl.class), accountService, mock(IndirectIncomingService.class),
-                mock(AliasService.class), clockDriftMonitor);
+        BlockchainProcessorImpl processor = new BlockchainProcessorImpl(threadPool, blockService,
+                transactionProcessor, blockchain, propertyService, mock(SubscriptionService.class), timeService(),
+                mock(DerivedTableManager.class), blockDb, transactionDb, mock(EconomicClustering.class),
+                blockchainStore, stores, mock(EscrowService.class), transactionService, downloadCache,
+                mock(Generator.class), mock(StatisticsManagerImpl.class), mock(DBCacheManagerImpl.class),
+                accountService, mock(IndirectIncomingService.class), mock(AliasService.class), clockDriftMonitor);
+        // ignore what happened while loading the chain on construction
+        clearInvocations(blockchain, blockDb, stores, downloadCache, transactionProcessor);
+        return processor;
     }
 
     private BlockchainProcessorImpl createProcessorForRollback() {
@@ -487,17 +789,22 @@ class BlockchainProcessorImplTest {
     }
 
     private Runnable createImporter() {
-        new BlockchainProcessorImpl(threadPool, blockService, transactionProcessor, blockchain, propertyService,
-                mock(SubscriptionService.class), timeService(), mock(DerivedTableManager.class), blockDb,
-                transactionDb, mock(EconomicClustering.class), blockchainStore, stores, mock(EscrowService.class),
-                transactionService, downloadCache, mock(Generator.class), mock(StatisticsManagerImpl.class),
-                mock(DBCacheManagerImpl.class), accountService, mock(IndirectIncomingService.class),
-                mock(AliasService.class), clockDriftMonitor);
+        createProcessor();
         ArgumentCaptor<Runnable> importer = ArgumentCaptor.forClass(Runnable.class);
         verify(threadPool).scheduleThread(eq("ImportBlocks"), importer.capture(), anyInt(), any());
-        // ignore what happened while loading the chain on construction
-        clearInvocations(blockchain, blockDb, stores, downloadCache, transactionProcessor);
         return importer.getValue();
+    }
+
+    private static Peer peerOf(Block block) {
+        Peer peer = mock(Peer.class);
+        when(block.getPeer()).thenReturn(peer);
+        return peer;
+    }
+
+    private static void assertBlacklistedFor(Peer peer, Class<? extends Exception> expected) {
+        ArgumentCaptor<Exception> cause = ArgumentCaptor.forClass(Exception.class);
+        verify(peer, atLeastOnce()).blacklist(cause.capture(), any());
+        cause.getAllValues().forEach(e -> assertEquals(expected, e.getClass()));
     }
 
     private void configureBackoff(int baseDelayMs, int maxDelayMs, int popOffThreshold) {

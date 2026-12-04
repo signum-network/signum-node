@@ -344,6 +344,26 @@ public class BlockServiceImpl implements BlockService {
         block.getTransactions().forEach(transaction -> transaction.setBlock(block));
     }
 
+    /**
+     * The moving average of the commitment, changing by at most 20% per block. Calculated exactly: the
+     * same as the former long expressions wherever those did not overflow.
+     */
+    static long averageCommitment(long currentAverage, long commitment, long window) {
+        BigInteger current = BigInteger.valueOf(currentAverage);
+        BigInteger average = current.multiply(BigInteger.valueOf(window - 1L))
+                .add(BigInteger.valueOf(commitment))
+                .divide(BigInteger.valueOf(window));
+        BigInteger min = current.multiply(BigInteger.valueOf(8)).divide(BigInteger.TEN);
+        BigInteger max = current.multiply(BigInteger.valueOf(12)).divide(BigInteger.TEN);
+        if (average.compareTo(min) < 0) {
+            average = min;
+        }
+        if (average.compareTo(max) > 0) {
+            average = max;
+        }
+        return average.longValueExact();
+    }
+
     @Override
     public void calculateBaseTarget(Block block, Block previousBlock)
             throws BlockOutOfOrderException {
@@ -463,17 +483,8 @@ public class BlockServiceImpl implements BlockService {
                         .getValue(
                                 FluxValues.AVERAGE_COMMITMENT_WINDOW,
                                 block.getHeight());
-                long newAvgCommitment = (curCommitment * (avgCommitmentWindow - 1L)
-                        + block.getCommitment())
-                        / avgCommitmentWindow;
-
-                // avoid changing more than 20% in a single block
-                if (newAvgCommitment < curCommitment * 8 / 10) {
-                    newAvgCommitment = curCommitment * 8 / 10;
-                }
-                if (newAvgCommitment > curCommitment * 12 / 10) {
-                    newAvgCommitment = curCommitment * 12 / 10;
-                }
+                long newAvgCommitment = averageCommitment(curCommitment, block.getCommitment(),
+                        avgCommitmentWindow);
 
                 // assuming a minimum value of 1 coin
                 newAvgCommitment = Math.max(

@@ -31,6 +31,12 @@ public class QuickMocker {
     return mockCapacitor;
   }
 
+  /** Makes {@code toggle} on the mocked flux capacitor true from {@code height} on. */
+  public static void enableFrom(FluxCapacitor fluxCapacitor, FluxEnable toggle, int height) {
+    when(fluxCapacitor.getValue(eq(toggle), anyInt()))
+        .thenAnswer(invocation -> (int) invocation.getArgument(1) >= height);
+  }
+
   public static FluxCapacitor latestValueFluxCapacitor() {
     Blockchain blockchain = mock(Blockchain.class);
     PropertyService propertyService = mock(PropertyService.class);

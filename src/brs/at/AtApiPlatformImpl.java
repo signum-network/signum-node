@@ -660,6 +660,7 @@ public class AtApiPlatformImpl extends AtApiImpl {
       quantity
     );
     state.addTransaction(tx);
+    state.addMint(assetId, circulatingSupply, quantity);
 
     state.setgBalance(assetId, state.getgBalance(assetId) + quantity);
   }

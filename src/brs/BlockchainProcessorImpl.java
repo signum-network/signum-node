@@ -1019,9 +1019,11 @@ public final class BlockchainProcessorImpl implements BlockchainProcessor {
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                     } catch (BlockNotAcceptedException e) {
-                        logger.error("Block not accepted", e);
+                        logBlockNotAccepted(logger, e);
                         blacklistClean(currentBlock, e, "found invalid pull/push data during importing the block");
-                        autoPopOff(currentBlock.getHeight());
+                        if (isPopOffReason(e)) {
+                            autoPopOff(currentBlock.getHeight());
+                        }
                         break;
                     }
                 } catch (BlockNotPersistedException exception) {
@@ -1213,6 +1215,21 @@ public final class BlockchainProcessorImpl implements BlockchainProcessor {
         }
         downloadCache.resetCache();
         logger.debug("Blacklisted peer and cleaned queue");
+    }
+
+    /**
+     * Only a block that passed the signature checks and then failed may point to a problem with the
+     * blocks this node already has, for example a transaction that does not fit the node's state.
+     * <ul>
+     * <li>An out-of-order block, for example one with a timestamp ahead of this node's clock, says
+     * nothing about them: popping them off does not help, and with a clock that runs behind it would
+     * happen for every new block.</li>
+     * <li>Anyone can make an unauthenticated block without mining: it would let any peer pop off the
+     * node's blocks.</li>
+     * </ul>
+     */
+    static boolean isPopOffReason(BlockNotAcceptedException e) {
+        return !(e instanceof BlockOutOfOrderException || e instanceof UnauthenticatedBlockException);
     }
 
     private void autoPopOff(int height) {
@@ -2203,7 +2220,63 @@ public final class BlockchainProcessorImpl implements BlockchainProcessor {
         }
     }
 
+    /**
+     * Pre-verification does not check the generation signature or the deadline. From
+     * {@link FluxValues#HARDENING} on, every block except a restored one is checked; below it, as before,
+     * only blocks that were not pre-verified.
+     */
+    static boolean mustVerifyGenerationSignature(Block block, int height, boolean restoring) {
+        if (!Signum.getFluxCapacitor().getValue(FluxValues.HARDENING, height)) {
+            return !block.isVerified();
+        }
+        return !restoring;
+    }
+
     private void pushBlock(final Block block) throws BlockNotAcceptedException {
+        pushBlock(block, false);
+    }
+
+    /** The same condition as the deadline check of {@link BlockService#verifyGenerationSignature(Block)}. */
+    static boolean isDeadlinePassed(int blockTimestamp, Block previousBlock, BigInteger deadline) {
+        long elapsedTime = (long) blockTimestamp - previousBlock.getTimestamp();
+        return BigInteger.valueOf(elapsedTime).compareTo(deadline) > 0;
+    }
+
+    /**
+     * A block ahead of this node's clock is valid, only too early for it: the importer downloads it
+     * again and accepts it once the clock caught up. For every new block this means the clock runs behind.
+     */
+    static String aheadOfClockMessage(Block block, int height, int curTime) {
+        return "Block " + Convert.toUnsignedLong(block.getId()) + " at height " + height + " is "
+                + (block.getTimestamp() - curTime) + " s ahead of this node's clock (at most "
+                + MAX_TIMESTAMP_DIFFERENCE + " s): timestamp " + block.getTimestamp() + ", current time " + curTime
+                + ". If this happens for every new block, check the system clock";
+    }
+
+    /**
+     * An out-of-order block, for example one ahead of this node's clock, is downloaded and tried
+     * again, so it is logged as one line: a stack trace reads as if the node stopped.
+     */
+    static void logBlockNotAccepted(Logger log, BlockNotAcceptedException e) {
+        if (e instanceof BlockOutOfOrderException) {
+            log.warn("Block not accepted yet, trying again: {}", e.getMessage());
+            return;
+        }
+        log.error("Block not accepted", e);
+    }
+
+    private static String invalidTimestampMessage(Block block, int curTime, Block previousBlock) {
+        return "Invalid timestamp: " + block.getTimestamp() + " current time is " + curTime
+                + ", previous block timestamp is " + previousBlock.getTimestamp() + ", peer is "
+                + (block.getPeer() != null ? block.getPeer().getAnnouncedAddress() : " null");
+    }
+
+    /**
+     * @param restoring true only for our own popped off blocks being restored
+     *                  (see {@link ForkProcessor.ChainOperations#restoreBlock(Block)}), which skip the
+     *                  generation signature and deadline check
+     */
+    private void pushBlock(final Block block, boolean restoring) throws BlockNotAcceptedException {
         long totalStartTime = System.nanoTime();
         long validationTime = 0;
         long txLoopTime = 0;
@@ -2231,34 +2304,42 @@ public final class BlockchainProcessorImpl implements BlockchainProcessor {
                                             : " invalid previous height " + previousLastBlock.getHeight()));
                 }
 
+                // Up to the signature checks a failure says nothing about this node's chain (see
+                // UnauthenticatedBlockException). The order of the checks does not decide whether a
+                // block is accepted, only which exception a rejected one gets.
                 if (block.getVersion() != getBlockVersion()) {
-                    throw new BlockNotAcceptedException(
+                    throw new UnauthenticatedBlockException(
                             "Invalid version " + block.getVersion() + " for block " + block.getHeight());
                 }
 
                 if (block.getVersion() != 1
                         && !Arrays.equals(Crypto.sha256().digest(previousLastBlock.getBytes()),
                                 block.getPreviousBlockHash())) {
-                    throw new BlockNotAcceptedException(
+                    throw new UnauthenticatedBlockException(
                             "Previous block hash doesn't match for block " + block.getHeight());
                 }
-                if (block.getTimestamp() > curTime + MAX_TIMESTAMP_DIFFERENCE
-                        || block.getTimestamp() <= previousLastBlock.getTimestamp()) {
-                    throw new BlockOutOfOrderException("Invalid timestamp: " + block.getTimestamp()
-                            + " current time is " + curTime
-                            + ", previous block timestamp is " + previousLastBlock.getTimestamp() + ", peer is "
-                            + (block.getPeer() != null ? block.getPeer().getAnnouncedAddress() : " null"));
+                if (block.getTimestamp() <= previousLastBlock.getTimestamp()) {
+                    // invalid on every chain and with every clock, unlike a timestamp ahead of the clock
+                    throw new UnauthenticatedBlockException(invalidTimestampMessage(block, curTime, previousLastBlock));
                 }
                 if (block.getId() == 0L || blockDb.hasBlock(block.getId())) {
-                    throw new BlockNotAcceptedException("Duplicate block or invalid id for block " + block.getHeight());
+                    throw new UnauthenticatedBlockException(
+                            "Duplicate block or invalid id for block " + block.getHeight());
                 }
-                if (!block.isVerified() && !blockService.verifyGenerationSignature(block)) {
-                    throw new BlockNotAcceptedException(
+                if (mustVerifyGenerationSignature(block, previousLastBlock.getHeight() + 1, restoring)
+                        && !blockService.verifyGenerationSignature(block)) {
+                    throw new UnauthenticatedBlockException(
                             "Generation signature verification failed for block " + block.getHeight());
                 }
                 if (!blockService.verifyBlockSignature(block)) {
-                    throw new BlockNotAcceptedException(
+                    throw new UnauthenticatedBlockException(
                             "Block signature verification failed for block " + block.getHeight());
+                }
+                // only after the signature checks: a peer is not blacklisted for an out-of-order block,
+                // so an unsigned block ahead of the clock must be rejected for its signature
+                if (block.getTimestamp() > curTime + MAX_TIMESTAMP_DIFFERENCE) {
+                    throw new BlockOutOfOrderException(
+                            aheadOfClockMessage(block, previousLastBlock.getHeight() + 1, curTime));
                 }
 
                 validationTime = (System.nanoTime() - stepStart);
@@ -2800,6 +2881,11 @@ public final class BlockchainProcessorImpl implements BlockchainProcessor {
         public void pushBlock(Block block) throws BlockNotAcceptedException {
             BlockchainProcessorImpl.this.pushBlock(block);
         }
+
+        @Override
+        public void restoreBlock(Block block) throws BlockNotAcceptedException {
+            BlockchainProcessorImpl.this.pushBlock(block, true);
+        }
     }
 
     /**
@@ -2953,7 +3039,8 @@ public final class BlockchainProcessorImpl implements BlockchainProcessor {
     }
 
     @Override
-    public void generateBlock(String secretPhrase, byte[] publicKey, Long nonce) throws BlockNotAcceptedException {
+    public void generateBlock(String secretPhrase, byte[] publicKey, Long nonce, long previousBlockId,
+            BigInteger deadline) throws BlockNotAcceptedException {
         synchronized (downloadCache) {
             if (consistencyState.get() == ConsistencyState.INCONSISTENT) {
                 logger.warn("block generation with an inconsistent database, might make you to mine alone in a fork");
@@ -2972,7 +3059,19 @@ public final class BlockchainProcessorImpl implements BlockchainProcessor {
             int indirectsCount = 0;
 
             final Block previousBlock = blockchain.getLastBlock();
+            if (previousBlock.getId() != previousBlockId) {
+                logger.debug("Not generating a block: the last block changed since the nonce was submitted");
+                downloadCache.unlockCache();
+                return;
+            }
             final int blockTimestamp = timeService.getEpochTime();
+            if (!isDeadlinePassed(blockTimestamp, previousBlock, deadline)) {
+                // e.g. the clock was set back since the generator checked the deadline: pushBlock would
+                // reject the block, so try again on the generator's next run
+                logger.debug("Not generating a block: the deadline has not passed at the block timestamp");
+                downloadCache.unlockCache();
+                return;
+            }
             final int blockHeight = previousBlock.getHeight() + 1;
 
             // this is just an validation. which collects all valid transactions, which fit

@@ -81,6 +81,7 @@ public class Props {
     public static final Prop<Integer> PK_BLOCKS_PAST = new Prop<>("brs.pkBlocksPast", 131400);
     public static final Prop<Boolean> PK_API_BLOCK = new Prop<>("brs.pkAPIBlock", true);
     public static final Prop<Integer> SMART_ALIASES_HEIGHT = new Prop<>("brs.smartAliases.startBlock", -1);
+    public static final Prop<Integer> HARDENING_HEIGHT = new Prop<>("brs.hardening.startBlock", -1);
 
     public static final Prop<Integer> DEV_NEXT_FORK_BLOCK_HEIGHT = new Prop<>("DEV.nextFork.startBlock", -1);
 

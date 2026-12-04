@@ -40,6 +40,7 @@ public class TestnetNetwork extends NetworkParametersBase {
     setProperty(Props.DISTRIBUTION_FIX_BLOCK_HEIGHT, "449320");
 
     setProperty(Props.SMART_ALIASES_HEIGHT, "521300");
+    setProperty(Props.HARDENING_HEIGHT, "1006380");
     setProperty(Props.ALIAS_RENEWAL_FREQUENCY, "1440");
 
     setProperty(Props.BRS_CHECKPOINT_HEIGHT, "381300");

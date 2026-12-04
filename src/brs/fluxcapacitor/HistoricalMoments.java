@@ -36,6 +36,8 @@ public class HistoricalMoments {
     public static HistoricalMoments PK_FREEZE = new HistoricalMoments(1_099_400, Props.PK_BLOCK_HEIGHT);
     public static HistoricalMoments PK_FREEZE2 = new HistoricalMoments(1_150_000, Props.PK2_BLOCK_HEIGHT);
     public static HistoricalMoments SMART_ALIASES = new HistoricalMoments(1_150_000, Props.SMART_ALIASES_HEIGHT);
+    // 3.10.0, estimated for 2026-12-10 22:00 UTC
+    public static HistoricalMoments HARDENING = new HistoricalMoments(1_614_650, Props.HARDENING_HEIGHT);
     public static HistoricalMoments NEXT_FORK = new HistoricalMoments(Integer.MAX_VALUE,
             Props.DEV_NEXT_FORK_BLOCK_HEIGHT);
 

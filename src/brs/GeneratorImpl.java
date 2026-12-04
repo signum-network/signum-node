@@ -1,6 +1,7 @@
 package brs;
 
 import java.math.BigInteger;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
@@ -8,6 +9,7 @@ import java.util.Map.Entry;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,6 +27,7 @@ import brs.util.Convert;
 import brs.util.DownloadCacheImpl;
 import brs.util.Listener;
 import brs.util.Listeners;
+import brs.util.MiningPlot;
 import brs.util.ThreadPool;
 import signumj.crypto.SignumCrypto;
 import signumj.entity.SignumID;
@@ -53,13 +56,13 @@ public class GeneratorImpl implements Generator {
         return;
       }
       try {
-        long currentBlock = blockchain.getLastBlock().getHeight();
+        Block lastBlock = blockchain.getLastBlock();
         Iterator<Entry<Long, GeneratorStateImpl>> it = generators.entrySet().iterator();
         while (it.hasNext() && !Thread.currentThread().isInterrupted() && ThreadPool.running.get()) {
-          Entry<Long, GeneratorStateImpl> generator = it.next();
-          if (currentBlock < generator.getValue().getBlock()) {
-            generator.getValue().forge(blockchainProcessor);
-          } else {
+          GeneratorStateImpl generator = it.next().getValue();
+          if (generator.previousBlockId == lastBlock.getId()) {
+            generator.forge(blockchainProcessor);
+          } else if (isOutdated(generator, lastBlock)) {
             it.remove();
           }
         }
@@ -68,6 +71,17 @@ public class GeneratorImpl implements Generator {
         generators.clear();
       }
     };
+  }
+
+  /**
+   * A nonce only forges on the block it was submitted for. It is outdated once the chain holds a
+   * block at the height the nonce was for. Below that height, or beside the block at the same height,
+   * the tip may be only for a moment: fork processing pops off the own block, tries the peer's
+   * blocks and restores the own block if the fork fails. Dropping the nonce then would lose the
+   * round, because the miner does not submit it again for unchanged mining info.
+   */
+  static boolean isOutdated(GeneratorState generator, Block lastBlock) {
+    return lastBlock.getHeight() >= generator.getBlock();
   }
 
   @Override
@@ -98,7 +112,8 @@ public class GeneratorImpl implements Generator {
 
     GeneratorStateImpl generator = new GeneratorStateImpl(secretPhrase, nonce, publicKey, id);
     GeneratorStateImpl curGen = generators.get(id);
-    if (curGen == null || generator.getBlock() > curGen.getBlock() || generator.getDeadline().compareTo(curGen.getDeadline()) < 0) {
+    if (curGen == null || curGen.previousBlockId != generator.previousBlockId
+        || generator.getDeadline().compareTo(curGen.getDeadline()) < 0) {
       generators.put(id, generator);
       listeners.notify(generator, Event.NONCE_SUBMITTED);
       if (logger.isDebugEnabled()) {
@@ -140,6 +155,32 @@ public class GeneratorImpl implements Generator {
   @Override
   public BigInteger calculateHit(byte[] genSig, byte[] scoopData) {
     return signumCrypto.calculateHit(genSig, scoopData);
+  }
+
+  @Override
+  public byte[] calculateScoops(long[] accountIds, long[] nonces, int[] scoops, int[] blockHeights) {
+    int count = accountIds.length;
+    if (nonces.length != count || scoops.length != count || blockHeights.length != count) {
+      throw new IllegalArgumentException("accountIds, nonces, scoops and blockHeights must have the same length");
+    }
+    byte[] result = new byte[count * MiningPlot.SCOOP_SIZE];
+    // usually all blocks of a batch have the same PoC version, otherwise one call per version
+    for (int pocVersion = 1; pocVersion <= 2; pocVersion++) {
+      final int version = pocVersion;
+      int[] indexes = IntStream.range(0, count).filter(i -> getPocVersion(blockHeights[i]) == version).toArray();
+      if (indexes.length == 0) {
+        continue;
+      }
+      byte[] group = signumCrypto.calculateScoops(
+          Arrays.stream(indexes).mapToLong(i -> accountIds[i]).toArray(),
+          Arrays.stream(indexes).mapToLong(i -> nonces[i]).toArray(),
+          Arrays.stream(indexes).map(i -> scoops[i]).toArray(),
+          pocVersion);
+      for (int j = 0; j < indexes.length; j++) {
+        System.arraycopy(group, j * MiningPlot.SCOOP_SIZE, result, indexes[j] * MiningPlot.SCOOP_SIZE, MiningPlot.SCOOP_SIZE);
+      }
+    }
+    return result;
   }
 
   @Override
@@ -193,6 +234,7 @@ public class GeneratorImpl implements Generator {
     private final long baseTarget;
     private final long nonce;
     private final long block;
+    private final long previousBlockId;
 
     private GeneratorStateImpl(String secretPhrase, Long nonce, byte[] publicKey, Long account) {
       this.secretPhrase = secretPhrase;
@@ -204,6 +246,7 @@ public class GeneratorImpl implements Generator {
       Block lastBlock = blockchain.getLastBlock();
 
       this.block = (long) lastBlock.getHeight() + 1;
+      this.previousBlockId = lastBlock.getId();
 
       byte[] lastGenSig = lastBlock.getGenerationSignature();
       Long lastGenerator = lastBlock.getGeneratorId();
@@ -249,10 +292,15 @@ public class GeneratorImpl implements Generator {
 
     private void forge(BlockchainProcessor blockchainProcessor) throws BlockchainProcessor.BlockNotAcceptedException {
       Block lastBlock = blockchain.getLastBlock();
+      if (lastBlock.getId() != previousBlockId) {
+        // the tip changed since the generator thread looked at it: the elapsed time would be measured
+        // against another block
+        return;
+      }
 
       int elapsedTime = timeService.getEpochTime() - lastBlock.getTimestamp();
       if (BigInteger.valueOf(elapsedTime).compareTo(deadline) > 0) {
-        blockchainProcessor.generateBlock(secretPhrase, publicKey, nonce);
+        blockchainProcessor.generateBlock(secretPhrase, publicKey, nonce, previousBlockId, deadline);
       }
     }
   }
@@ -272,6 +320,12 @@ public class GeneratorImpl implements Generator {
     @Override
     public BigInteger calculateHit(byte[] genSig, byte[] scoopData) {
       return BigInteger.valueOf(propertyService.getInt(Props.DEV_MOCK_MINING_DEADLINE));
+    }
+
+    // the hit is mocked, so the scoops do not matter: skip the expensive calculation
+    @Override
+    public byte[] calculateScoops(long[] accountIds, long[] nonces, int[] scoops, int[] blockHeights) {
+      return new byte[accountIds.length * MiningPlot.SCOOP_SIZE];
     }
 
     @Override
@@ -372,7 +426,8 @@ public class GeneratorImpl implements Generator {
     long genesisTarget = Constants.INITIAL_BASE_TARGET;
     genesisTarget = (long)(genesisTarget / 1.83d); // account for Sodium deadlines
     long estimatedCapacityGb = genesisTarget*nBlocksMined*1000L/(capacityBaseTarget * capacityEstimationBlocks);
-    long minCapacity = fluxCapacitor.getValue(FluxValues.MIN_CAPACITY);
+    // at the previous block, not the last one: blocks can be checked before they reach the chain
+    long minCapacity = fluxCapacitor.getValue(FluxValues.MIN_CAPACITY, height);
     if(estimatedCapacityGb < minCapacity) {
       estimatedCapacityGb = minCapacity;
     }

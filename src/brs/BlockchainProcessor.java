@@ -5,6 +5,7 @@ import brs.util.JSON;
 import brs.util.Observable;
 import com.google.gson.JsonObject;
 
+import java.math.BigInteger;
 import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -169,8 +170,13 @@ public interface BlockchainProcessor extends Observable<Block, BlockchainProcess
 
     void setBlockImporterPause(boolean blockImporterPause);
 
-    void generateBlock(String secretPhrase, byte[] publicKey, Long nonce)
-            throws BlockNotAcceptedException;
+    /**
+     * Generates a block on top of the last block, if that is still the block with the given id: the
+     * nonce's deadline was calculated for it and does not hold on any other block. Nothing is generated
+     * either if the deadline has not passed at the timestamp the block would get.
+     */
+    void generateBlock(String secretPhrase, byte[] publicKey, Long nonce, long previousBlockId,
+            BigInteger deadline) throws BlockNotAcceptedException;
 
     void shutdown();
 
@@ -208,6 +214,20 @@ public interface BlockchainProcessor extends Observable<Block, BlockchainProcess
     class BlockOutOfOrderException extends BlockNotAcceptedException {
 
         public BlockOutOfOrderException(String message) {
+            super(message);
+        }
+
+    }
+
+    /**
+     * The block failed one of the checks that show it comes from the generator who won the slot (its
+     * generation signature and deadline, and its block signature), or a check that runs before them.
+     * Anyone can make such a block without mining, so it says nothing about the blocks this node
+     * already has.
+     */
+    class UnauthenticatedBlockException extends BlockNotAcceptedException {
+
+        public UnauthenticatedBlockException(String message) {
             super(message);
         }
 

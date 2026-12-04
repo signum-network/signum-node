@@ -28,6 +28,7 @@ public class MockNetwork extends TestnetNetwork {
     setProperty(Props.PK_BLOCK_HEIGHT, "0");
     setProperty(Props.PK2_BLOCK_HEIGHT, "0");
     setProperty(Props.SMART_ALIASES_HEIGHT, "0");
+    setProperty(Props.HARDENING_HEIGHT, "0");
     setProperty(Props.DEV_NEXT_FORK_BLOCK_HEIGHT, "0");
 
     setProperty(Props.BRS_CHECKPOINT_HEIGHT, "-1");

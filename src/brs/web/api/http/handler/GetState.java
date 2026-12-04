@@ -9,10 +9,12 @@ import brs.props.Props;
 import brs.services.ATService;
 import brs.services.AccountService;
 import brs.services.AliasService;
+import brs.services.ClockDriftMonitor;
 import brs.services.EscrowService;
 import brs.services.TimeService;
 
 import brs.web.api.http.ApiServlet;
+import brs.web.api.http.common.AdminKeys;
 import brs.web.api.http.common.LegacyDocTag;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -24,8 +26,6 @@ import static brs.web.api.http.common.JSONResponses.ERROR_NOT_ALLOWED;
 import static brs.web.api.http.common.Parameters.API_KEY_PARAMETER;
 import static brs.web.api.http.common.ResultFields.*;
 
-import java.util.List;
-
 public final class GetState extends ApiServlet.JsonRequestHandler {
 
   private final Blockchain blockchain;
@@ -36,10 +36,12 @@ public final class GetState extends ApiServlet.JsonRequestHandler {
   private final ATService atService;
   private final Generator generator;
   private final PropertyService propertyService;
-  private final List<String> apiAdminKeyList;
+  private final ClockDriftMonitor clockDriftMonitor;
+  private final AdminKeys adminKeys;
 
   public GetState(Blockchain blockchain, AssetExchange assetExchange, AccountService accountService, EscrowService escrowService,
-                  AliasService aliasService, TimeService timeService, ATService atService, Generator generator, PropertyService propertyService) {
+                  AliasService aliasService, TimeService timeService, ATService atService, Generator generator, PropertyService propertyService,
+                  ClockDriftMonitor clockDriftMonitor) {
     super(new LegacyDocTag[] {LegacyDocTag.INFO}, INCLUDE_COUNTS_PARAMETER, API_KEY_PARAMETER);
     this.blockchain = blockchain;
     this.assetExchange = assetExchange;
@@ -49,8 +51,9 @@ public final class GetState extends ApiServlet.JsonRequestHandler {
     this.atService = atService;
     this.generator = generator;
     this.propertyService = propertyService;
+    this.clockDriftMonitor = clockDriftMonitor;
 
-    apiAdminKeyList = propertyService.getStringList(Props.API_ADMIN_KEY_LIST);
+    adminKeys = AdminKeys.from(propertyService);
   }
 
   @Override
@@ -62,6 +65,7 @@ public final class GetState extends ApiServlet.JsonRequestHandler {
     response.addProperty("application", Signum.getPropertyService().getString(Props.APPLICATION));
     response.addProperty("version", Signum.getPropertyService().getString(Props.VERSION));
     response.addProperty(TIME_RESPONSE, timeService.getEpochTime());
+    ClockDriftFields.addTo(response, clockDriftMonitor);
     response.addProperty("lastBlock", blockchain.getLastBlock().getStringId());
     response.addProperty(CUMULATIVE_DIFFICULTY_RESPONSE, blockchain.getLastBlock().getCumulativeDifficulty().toString());
     long totalMined = blockchain.getTotalMined();
@@ -73,7 +77,7 @@ public final class GetState extends ApiServlet.JsonRequestHandler {
 
     if ("true".equalsIgnoreCase(req.getParameter(INCLUDE_COUNTS_PARAMETER))) {
       String apiKey = req.getParameter(API_KEY_PARAMETER);
-      if(!apiAdminKeyList.contains(apiKey)) {
+      if(!adminKeys.isAllowed(apiKey)) {
         return ERROR_NOT_ALLOWED;
       }
 

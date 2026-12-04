@@ -34,6 +34,7 @@ public class FluxValues {
     public static final FluxEnable PK_FREEZE = new FluxEnable(HistoricalMoments.PK_FREEZE);
     public static final FluxEnable PK_FREEZE2 = new FluxEnable(HistoricalMoments.PK_FREEZE2);
     public static final FluxEnable SMART_ALIASES = new FluxEnable(HistoricalMoments.SMART_ALIASES);
+    public static final FluxEnable HARDENING = new FluxEnable(HistoricalMoments.HARDENING);
     public static final FluxEnable NEXT_FORK = new FluxEnable(HistoricalMoments.NEXT_FORK);
 
     // FluxValue values are various data types whose values change at provided

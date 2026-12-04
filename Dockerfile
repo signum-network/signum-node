@@ -75,9 +75,10 @@ RUN $JAVA_HOME/bin/jlink \
   --compress=2 \
   --output /jre
 
-# Copy the required libraries
+# Copy the required libraries, except the musl loader: the final image brings its own,
+# and overwriting it with the builder's older one breaks the final image's binaries
 RUN mkdir -p /requirements \
-  && ldd /jre/bin/java | awk 'NF == 4 { system("cp --parents " $3 " /requirements") }'
+  && ldd /jre/bin/java | awk 'NF == 4 && $3 !~ /ld-musl/ { system("cp --parents " $3 " /requirements") }'
 
 # Prepare final image
 FROM alpine:3.24

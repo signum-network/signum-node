@@ -17,8 +17,9 @@ Changes since 3.9.11.
 
 - **Upgrade before block 1,614,650.** From that height on, 3.10.0 nodes check new blocks more
   strictly. Older nodes don't, and may end up on a different chain.
-- **Keep your system clock synchronized (NTP).** This matters most for pools. A block forged too
-  early is rejected once the new rules are active. 3.10.0 warns you when your clock drifts (see Clock drift detection below).
+- **Keep your system clock synchronized (NTP).** This matters most for pools: with a wrong clock,
+  your blocks can be rejected by the network. 3.10.0 warns you when your clock drifts (see Clock
+  drift detection below).
 - **Check your admin keys.** The example key that older default configs contained
   (`e673529…c180`) is no longer accepted. Keys shorter than 32 characters trigger a warning at
   startup. You can create a new key with `openssl rand -hex 32` and set it in `API.adminKeyList`.

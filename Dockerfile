@@ -81,7 +81,7 @@ RUN mkdir -p /requirements \
   && ldd /jre/bin/java | awk 'NF == 4 && $3 !~ /ld-musl/ { system("cp --parents " $3 " /requirements") }'
 
 # Prepare final image
-FROM alpine:3.24
+FROM alpine:3.25
 LABEL name="Signum Node"
 LABEL description="This is the official Signum Node image"
 LABEL credits="gittrekt,damccull,ohager"

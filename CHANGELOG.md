@@ -1,5 +1,8 @@
 # Changelog
 
+All notable changes to Signum Node are documented here. This file is updated
+automatically by the `releaseTag` Gradle task; refine entries in the release PR.
+
 ## v3.10.1 — 2026-12-08
 
 Bug fix release on top of 3.10.0. No new consensus rules: the 3.10.0 rules still activate at
@@ -21,9 +24,6 @@ upgrade straight to 3.10.1 and read the 3.10.0 notes below.
 ### Other
 
 - Docker base image updated to Alpine 3.25.
-
-All notable changes to Signum Node are documented here. This file is updated
-automatically by the `releaseTag` Gradle task; refine entries in the release PR.
 
 ## v3.10.0 — 2026-12-04
 

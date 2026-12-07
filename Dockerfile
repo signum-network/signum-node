@@ -33,10 +33,15 @@ RUN node -v && npm -v
 # Not needed as node is contained in the base image
 RUN sed -i 's/download = true/download = false/g' /signum-node/build.gradle
 
+# Release builds (tag pushes) must pass RELEASE_BUILD=true: the git tree is never clean
+# inside the image (sed above, .dockerignore), so the version would otherwise get "-dev"
+ARG RELEASE_BUILD=false
+
 # Build Signum Node Jar
 RUN chmod +x /signum-node/gradlew \
   && /signum-node/gradlew clean dist jdeps \
     --no-daemon \
+    $( [ "$RELEASE_BUILD" = "true" ] && echo "-PreleaseBuild" ) \
     -Pjdeps.recursive=true \
     -Pjdeps.ignore.missing.deps=true \
     -Pjdeps.print.module.deps=true

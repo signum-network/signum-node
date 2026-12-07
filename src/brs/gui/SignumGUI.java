@@ -68,7 +68,8 @@ public class SignumGUI extends JFrame {
     private static String[] args;
 
     private String iconLocation;
-    private TrayIcon trayIcon = null;
+    // volatile: cleared on the event thread when the tray goes away, read from other threads
+    private volatile TrayIcon trayIcon = null;
     private TrayIcon lostTrayIcon = null;
     private boolean trayListenerInstalled = false;
     private JPanel toolBar = null;
@@ -802,6 +803,8 @@ public class SignumGUI extends JFrame {
             SystemTray systemTray = SystemTray.getSystemTray();
             // AWT failed to remove the icon when the tray went away, so it is still registered
             systemTray.remove(lostTrayIcon);
+            // the title kept changing while the icon was gone
+            lostTrayIcon.setToolTip(getTitle());
             systemTray.add(lostTrayIcon);
             trayIcon = lostTrayIcon;
             lostTrayIcon = null;
@@ -1247,8 +1250,9 @@ public class SignumGUI extends JFrame {
         }
         final String finalTitle = title;
         SwingUtilities.invokeLater(() -> setTitle(finalTitle));
-        if (trayIcon != null) {
-            trayIcon.setToolTip(finalTitle);
+        TrayIcon icon = trayIcon;
+        if (icon != null) {
+            icon.setToolTip(finalTitle);
         }
     }
 
@@ -1360,8 +1364,10 @@ public class SignumGUI extends JFrame {
 
     private void onBrsStopped() {
         SwingUtilities.invokeLater(() -> setTitle(getTitle() + " (STOPPED)"));
-        if (trayIcon != null)
-            trayIcon.setToolTip(trayIcon.getToolTip() + " (STOPPED)");
+        TrayIcon icon = trayIcon;
+        if (icon != null) {
+            icon.setToolTip(icon.getToolTip() + " (STOPPED)");
+        }
     }
 
     private void sendJavaOutputToTextArea(JTextArea textArea) {

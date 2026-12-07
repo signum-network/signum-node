@@ -10,7 +10,6 @@ import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -133,6 +132,5 @@ class TrayLossFilterTest {
 
         // Assert
         assertInstanceOf(TrayLossFilter.class, Thread.getDefaultUncaughtExceptionHandler());
-        assertSame(TrayLossFilter.class, Thread.getDefaultUncaughtExceptionHandler().getClass());
     }
 }

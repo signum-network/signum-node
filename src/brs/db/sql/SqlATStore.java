@@ -226,14 +226,27 @@ public class SqlATStore implements ATStore {
     @Override
     public Collection<brs.at.AT> getATs(Collection<Long> ids) {
         return Db.fetchWithDSLContext(ctx -> {
-            Result<Record> result = ctx.select(AT.fields()).select(AT_STATE.fields())
-                    .from(AT.join(AT_STATE).on(AT.ID.eq(AT_STATE.AT_ID)))
-                    .where(AT.LATEST.isTrue()).and(AT_STATE.LATEST.isTrue()).and(AT.ID.in(ids))
-                    .fetch();
+            Result<Record> result = selectLatestATs(ctx, ids).fetch();
 
             return result.stream().map(record -> createAT(record.into(AT), record.into(AT_STATE), -1))
                     .collect(Collectors.toList());
         });
+    }
+
+    /**
+     * Selects the latest AT and AT state rows of the given ATs.
+     * <p>
+     * The id list is applied to {@code at_state} as well. Databases do not carry an IN list
+     * across the join condition, so without it {@code at_state} is only reached through the
+     * join, and the index choice depends on sampled statistics. On a database that keeps all
+     * history ({@code DB.trimDerivedTables=false}) a wrong choice walks the whole state history
+     * of each AT, hundreds of thousands of rows, on every block.
+     */
+    static ResultQuery<Record> selectLatestATs(DSLContext ctx, Collection<Long> ids) {
+        return ctx.select(AT.fields()).select(AT_STATE.fields())
+                .from(AT.join(AT_STATE).on(AT.ID.eq(AT_STATE.AT_ID)))
+                .where(AT.LATEST.isTrue()).and(AT_STATE.LATEST.isTrue())
+                .and(AT.ID.in(ids)).and(AT_STATE.AT_ID.in(ids));
     }
 
     @Override

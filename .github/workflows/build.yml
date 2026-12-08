@@ -4,12 +4,13 @@
 name: Build Signum Node
 
 on:
+  # Feature and release branches are built through their PR; building their pushes too
+  # ran every PR twice. Pushes to main must keep building: auto-tag runs after them.
   pull_request:
   push:
     branches:
-      - '**'
-    tags-ignore:
-      - 'v*'
+      - develop
+      - main
 
 jobs:
   build:

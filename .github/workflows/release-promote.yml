@@ -1,0 +1,74 @@
+name: Open the release PR into main
+
+# Once a release PR (release/X.Y.Z -> develop, opened by `./gradlew releaseTag`) is merged,
+# open the PR that promotes develop to main. Merging that one tags the release (auto-tag.yml).
+#
+# Like auto-tag.yml, this does not check out the repository: it only talks to the GitHub API.
+on:
+  pull_request:
+    types:
+      - closed
+    branches:
+      - develop
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  open-promotion-pr:
+    runs-on: ubuntu-latest
+    if: >-
+      github.event.pull_request.merged == true &&
+      startsWith(github.event.pull_request.head.ref, 'release/') &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      HEAD_REF: ${{ github.event.pull_request.head.ref }}
+      RELEASE_PR: ${{ github.event.pull_request.number }}
+    steps:
+      - name: Open develop -> main PR
+        shell: bash
+        run: |
+          VERSION="${HEAD_REF#release/}"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Branch '$HEAD_REF' is not release/X.Y.Z; nothing to do."
+            exit 0
+          fi
+          TAG="v$VERSION"
+
+          EXISTING=$(gh pr list --repo "$REPO" --base main --head develop --state open \
+            --json url --jq '.[0].url // empty')
+          if [ -n "$EXISTING" ]; then
+            echo "A develop -> main PR is already open: $EXISTING"
+            exit 0
+          fi
+
+          CHANGELOG=$(gh api "repos/$REPO/contents/CHANGELOG.md?ref=develop" \
+            -H "Accept: application/vnd.github.raw")
+          SECTION=$(printf '%s\n' "$CHANGELOG" | awk -v tag="## ${TAG} " '
+            index($0, tag) == 1 {flag=1; next}
+            /^## / {flag=0}
+            flag {print}
+          ')
+
+          TITLE="Release $VERSION"
+          if printf '%s\n' "$SECTION" | grep -q '^> ⚠️ \*\*Hard Fork'; then
+            TITLE="⚠️ Hard Fork Release $VERSION"
+          fi
+
+          BODY_FILE=$(mktemp)
+          {
+            echo "Promotes \`develop\` to \`main\` for $TAG (release PR #$RELEASE_PR)."
+            echo
+            echo "Please merge with a **merge commit** (not squash). After the build on \`main\`,"
+            echo "the tag \`$TAG\`, the draft GitHub release and the Docker image are created automatically."
+            echo
+            echo "## Release notes"
+            echo
+            printf '%s\n' "${SECTION:-See CHANGELOG.md.}"
+          } > "$BODY_FILE"
+
+          gh pr create --repo "$REPO" --base main --head develop \
+            --title "$TITLE" --body-file "$BODY_FILE"

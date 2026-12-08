@@ -313,11 +313,12 @@ Releases are cut with a single command from an up-to-date, clean `develop`:
 ```
 
 It asks for the version bump (`patch`/`minor`/`major`), whether the release is a
-hard fork (mandatory upgrade), and one line of release notes. It then runs the
-full build and tests, creates a `release/<version>` branch, bumps the version,
-updates `CHANGELOG.md`, and opens a pull request into `develop`.
+hard fork (mandatory upgrade), and one line of release notes. It then creates a
+`release/<version>` branch, bumps the version, updates `CHANGELOG.md`, and opens
+a pull request into `develop`. CI builds and tests that pull request.
 
-Once that PR is merged and `develop` is promoted to `main`, a GitHub Action tags
+Once that PR is merged, a pull request that promotes `develop` to `main` is opened
+automatically. When that one is merged, a GitHub Action tags
 `main` automatically, which triggers the build of the executables and Docker
 images and drafts the GitHub release.
 

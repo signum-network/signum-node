@@ -16,8 +16,8 @@ git pull
 ```
 
 Answer the three prompts (bump / hard fork? / notes). The task opens a release PR
-into `develop`. Merge it, promote `develop` → `main`, and the tag + GitHub release
-are produced automatically.
+into `develop`. Merge it, and a PR that promotes `develop` → `main` is opened for
+you. Merge that one, and the tag + GitHub release are produced automatically.
 
 ## Prerequisites
 
@@ -50,20 +50,31 @@ You will be asked for:
 What the task does, in order:
 
 1. Pre-flight guards (on `develop`, clean tree, in sync with origin).
-2. Full build **and tests** — it stops here if anything fails, before prompting.
-3. Creates `release/<version>`, bumps `gradle.properties`, prepends a
-   `CHANGELOG.md` section, commits (`release: vX.Y.Z`), pushes the branch, and
-   opens a PR into `develop`.
+2. Creates `release/<version>`, bumps `gradle.properties`, adds a `CHANGELOG.md`
+   section above the previous release, commits (`release: vX.Y.Z`), pushes the
+   branch, and opens a PR into `develop`.
 
-### 2. Review and merge the PR
+The task does not build or test locally: CI builds and tests the release PR, and
+again on `main` before anything is tagged.
+
+For a hard fork, the section starts with the line
+`> ⚠️ **Hard Fork — mandatory upgrade.**`. Keep that line when you rewrite the
+notes: it is what marks the GitHub release and the promotion PR as a hard fork.
+
+### 2. Review and merge the release PR
 
 Review the release PR (refine the CHANGELOG entry on the branch if needed) and
 merge it into `develop`.
 
 ### 3. Promote `develop` → `main`
 
-Merge `develop` into `main` as usual. This is the only manual git step after the
-PR; it is intentionally a human action.
+Merging the release PR opens the PR from `develop` into `main` automatically
+(**release-promote.yml**), with the release notes as its body. Review it and merge
+it with a **merge commit** (not squash). Merging into `main` stays a human action.
+
+That PR is opened with the workflow's own token, so GitHub does not run the build
+on it. The same code was already built and tested on `develop`, and is built
+again on `main` before it is tagged.
 
 ### 4. Automatic tag, build, and release
 

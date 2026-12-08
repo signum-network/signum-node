@@ -47,7 +47,9 @@ jobs:
           if [ -z "$SECTION" ]; then
             SECTION="See CHANGELOG.md for details."
           fi
-          if printf '%s' "$SECTION" | grep -q "Hard Fork"; then
+          # The marker line that releaseTag writes for a hard fork; prose that merely
+          # mentions "hard fork" must not turn a patch release into a hard-fork release.
+          if printf '%s\n' "$SECTION" | grep -q '^> ⚠️ \*\*Hard Fork'; then
             echo "is_hf=true" >> "$GITHUB_OUTPUT"
           else
             echo "is_hf=false" >> "$GITHUB_OUTPUT"

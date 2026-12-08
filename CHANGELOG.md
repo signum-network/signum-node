@@ -3,6 +3,28 @@
 All notable changes to Signum Node are documented here. This file is updated
 automatically by the `releaseTag` Gradle task; refine entries in the release PR.
 
+## v3.10.1 — 2026-12-08
+
+Bug fix release on top of 3.10.0. No new consensus rules: the 3.10.0 rules still activate at
+**block 1,614,650** (expected around **2026-12-10 22:00 UTC**). If you are still on 3.9.x,
+upgrade straight to 3.10.1 and read the 3.10.0 notes below.
+
+### Fixes
+
+- **Docker:** the 3.10.0 image reported its version as `3.10.0-dev`, and a `-dev` build
+  refuses to run on mainnet. The 3.10.1 image carries the real version. Docker users should
+  pull `3.10.1`.
+- **Database:** on databases that keep the full history (`DB.trimDerivedTables=false`, e.g.
+  explorers), MariaDB could scan the whole state history of busy smart contracts on every
+  block, taking several seconds per block. The query now stays on the right index.
+- **GUI:** on Linux desktops, the system tray going away (e.g. GNOME reloading its tray
+  extension when the screen is locked) no longer prints an AWT stack trace or leaves the window
+  hidden with no way back. The tray icon comes back when the tray does.
+
+### Other
+
+- Docker base image updated to Alpine 3.25.
+
 ## v3.10.0 — 2026-12-04
 
 **Mandatory upgrade for all pool and node operators.**

@@ -68,7 +68,10 @@ public class SignumGUI extends JFrame {
     private static String[] args;
 
     private String iconLocation;
-    private TrayIcon trayIcon = null;
+    // volatile: cleared on the event thread when the tray goes away, read from other threads
+    private volatile TrayIcon trayIcon = null;
+    private TrayIcon lostTrayIcon = null;
+    private boolean trayListenerInstalled = false;
     private JPanel toolBar = null;
     private JLabel latestBlockHeightLabel = null;
     private JLabel latestBlockTimestampLabel = null;
@@ -223,6 +226,7 @@ public class SignumGUI extends JFrame {
             // Java 17+ / 21+: Setting a SecurityManager is not supported anymore
             System.err.println("SecurityManager not supported, skipping setup");
         }
+        TrayLossFilter.install();
         SignumGUI.args = args;
         this.programName = programName;
         this.version = version;
@@ -747,6 +751,7 @@ public class SignumGUI extends JFrame {
 
             SystemTray systemTray = SystemTray.getSystemTray();
             systemTray.add(newTrayIcon);
+            listenForSystemTrayChanges(systemTray);
 
             newTrayIcon.displayMessage("Signum Running",
                     "Signum is running on background, use this icon to interact with it.", MessageType.INFO);
@@ -755,6 +760,57 @@ public class SignumGUI extends JFrame {
         } catch (Exception e) {
             LOGGER.info("Could not create tray icon");
             return null;
+        }
+    }
+
+    /**
+     * The desktop's tray can go away and come back while the node runs, e.g. when GNOME
+     * reloads its tray extension on screen lock. The icon goes with it.
+     */
+    private void listenForSystemTrayChanges(SystemTray systemTray) {
+        if (trayListenerInstalled) {
+            return;
+        }
+        trayListenerInstalled = true;
+        systemTray.addPropertyChangeListener("systemTray",
+                event -> SwingUtilities.invokeLater(() -> onSystemTrayChanged(event.getNewValue() != null)));
+    }
+
+    private void onSystemTrayChanged(boolean available) {
+        if (isShuttingDown) {
+            return;
+        }
+        if (!available) {
+            onSystemTrayLost();
+        } else if (trayIcon == null && lostTrayIcon != null) {
+            restoreTrayIcon();
+        }
+    }
+
+    private void onSystemTrayLost() {
+        LOGGER.info("System tray went away, the tray icon is gone until it is back");
+        if (trayIcon != null) {
+            lostTrayIcon = trayIcon;
+            trayIcon = null; // closing the window must not hide it into a tray that is gone
+        }
+        if (!isVisible()) {
+            showWindow();
+        }
+    }
+
+    private void restoreTrayIcon() {
+        try {
+            SystemTray systemTray = SystemTray.getSystemTray();
+            // AWT failed to remove the icon when the tray went away, so it is still registered
+            systemTray.remove(lostTrayIcon);
+            // the title kept changing while the icon was gone
+            lostTrayIcon.setToolTip(getTitle());
+            systemTray.add(lostTrayIcon);
+            trayIcon = lostTrayIcon;
+            lostTrayIcon = null;
+            LOGGER.info("System tray is back, tray icon restored");
+        } catch (AWTException | UnsupportedOperationException e) {
+            LOGGER.info("Could not restore the tray icon: {}", e.getMessage());
         }
     }
 
@@ -1194,8 +1250,9 @@ public class SignumGUI extends JFrame {
         }
         final String finalTitle = title;
         SwingUtilities.invokeLater(() -> setTitle(finalTitle));
-        if (trayIcon != null) {
-            trayIcon.setToolTip(finalTitle);
+        TrayIcon icon = trayIcon;
+        if (icon != null) {
+            icon.setToolTip(finalTitle);
         }
     }
 
@@ -1307,8 +1364,10 @@ public class SignumGUI extends JFrame {
 
     private void onBrsStopped() {
         SwingUtilities.invokeLater(() -> setTitle(getTitle() + " (STOPPED)"));
-        if (trayIcon != null)
-            trayIcon.setToolTip(trayIcon.getToolTip() + " (STOPPED)");
+        TrayIcon icon = trayIcon;
+        if (icon != null) {
+            icon.setToolTip(icon.getToolTip() + " (STOPPED)");
+        }
     }
 
     private void sendJavaOutputToTextArea(JTextArea textArea) {
